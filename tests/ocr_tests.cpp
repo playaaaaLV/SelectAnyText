@@ -1,4 +1,5 @@
 #include "multilingual_ocr.h"
+#include "inline_graphics.h"
 #include "transfer.h"
 
 #include <chrono>
@@ -56,6 +57,26 @@ Image Render(const std::vector<std::wstring>& phrases, bool dark, bool mixed = f
 
 Image Sample(bool dark, bool mixed = false, int repetitions = 1) {
     return Render({L"Copy this text", L"Привет, мир!", L"Labdien, kā klājas?"}, dark, mixed, repetitions);
+}
+
+void CheckGraphicMask() {
+    for (bool dark : {false,true}) {
+        const auto plain = Render({L"0  File (42)", L"+  Item_1", L"•  Price: 0.01"}, dark, false, 2, 20, 200);
+        Check(!inline_graphics::MaskRepeated(plain, {}), "Text, digits or bullets mistaken for artwork");
+        auto decorated = plain;
+        const uint32_t paint = dark ? 0x96aaff : 0x993355;
+        for (int line = 0; line < 6; ++line) {
+            const int left = 4 + line%3;
+            const int top = 14 + line*40;
+            for (int y = top; y < top+15; ++y)
+                for (int x = left; x < left+15; ++x)
+                    decorated.pixels[y*plain.width+x] = paint;
+            if (line == 0) Check(!inline_graphics::MaskRepeated(decorated, {}),
+                                 "An isolated colored token must be preserved");
+        }
+        const auto masked = inline_graphics::MaskRepeated(decorated, {});
+        Check(masked && masked->pixels == plain.pixels, "Mask changed adjacent text or missed recurring artwork");
+    }
 }
 
 Image ColoredSample(uint32_t color) {
@@ -162,6 +183,7 @@ void CheckOblique(OcrWorker& worker, const Image& label, double degrees) {
 
 int main() {
     try {
+        CheckGraphicMask();
         const MultilingualOcr engine;
         if (!engine) {
             std::cout << "OCR checks require the bundled runtime and eng/lav/rus models beside this executable.\n";
@@ -193,6 +215,12 @@ int main() {
             OcrWorker worker(owner, WM_APP + 1);
             worker.Submit(1, Sample(false));
             Check(Wait(worker).error == nullptr, "Worker warmup failed");
+            auto list = Render({L"Check directory", L"Background task", L"File uploaded"},
+                               false, false, 10, 16, 300);
+            worker.Submit(11, std::move(list));
+            const auto upright = Wait(worker);
+            Check(!upright.error && upright.layout.lines.size() == 30 &&
+                  upright.layout.frame.cosine == 1, "Tall list lost rows or changed orientation");
             for (const bool dark : {false, true}) {
                 worker.Submit(10, SmallScreenText(dark));
                 const auto small = Wait(worker);

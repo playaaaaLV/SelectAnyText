@@ -1,4 +1,5 @@
 #include "transfer.h"
+#include "inline_graphics.h"
 #include "multilingual_ocr.h"
 #include "ocr_color.h"
 #include "text_angle.h"
@@ -123,6 +124,26 @@ double ReadingQuality(const OcrRows& rows) {
     return score;
 }
 
+// A tall crop can contain a perfectly ordinary list. Repeated, legible
+// horizontal rows across the crop are stronger evidence than its aspect ratio.
+bool HasHorizontalRows(const OcrRows& rows, int imageHeight) {
+    int count = 0;
+    LONG first = imageHeight, last = 0;
+    for (const auto& row : rows) {
+        const auto word = std::find_if(row.begin(), row.end(), [](const RecognizedWord& w) {
+            const auto& b = w.bounds;
+            return w.confidence >= 65 && b.right - b.left >= 2 * (b.bottom - b.top) &&
+                   OcrLetterCount(w.text) >= 3;
+        });
+        if (word == row.end()) continue;
+        const auto center = (word->bounds.top + word->bounds.bottom) / 2;
+        first = std::min(first, center);
+        last = std::max(last, center);
+        if (++count >= 5 && last - first >= imageHeight / 2) return true;
+    }
+    return false;
+}
+
 // Large display capitals leave sustained, repeated edges even when page
 // segmentation returns only a small caption elsewhere in the image.
 bool HasMissingTitle(const Image& image, const OcrRows& rows, std::stop_token cancel) {
@@ -171,8 +192,10 @@ bool CompleteTitles(const MultilingualOcr& engine, const Image& image, OcrRows& 
     return recoveredTitle;
 }
 
-TextLayout Recognize(const MultilingualOcr& engine, const Image& image, std::stop_token cancel = {}) {
-    if (image.width <= 0 || image.height <= 0 || image.pixels.empty()) return {};
+TextLayout Recognize(const MultilingualOcr& engine, const Image& capture, std::stop_token cancel = {}) {
+    if (capture.width <= 0 || capture.height <= 0 || capture.pixels.empty()) return {};
+    const auto cleaned = inline_graphics::MaskRepeated(capture, cancel);
+    const auto& image = cleaned ? *cleaned : capture;
     auto words = engine.Recognize(image, cancel);
     ReadingFrame frame{double(image.origin.x), double(image.origin.y)};
     const double angle = text_angle::Estimate(image, cancel);
@@ -209,7 +232,8 @@ TextLayout Recognize(const MultilingualOcr& engine, const Image& image, std::sto
         });
     });
     if (!aligned && ((image.height > image.width && !recoveredTitle) || tallWord ||
-                     (words.empty() && image.height * 2 >= image.width))) {
+                     (words.empty() && image.height * 2 >= image.width)) &&
+        !HasHorizontalRows(words, image.height)) {
         consider(90, OcrPass::Display, best * 1.12);
         consider(-90, OcrPass::Display, best * 1.12);
     }
