@@ -8,7 +8,7 @@
 #include <vector>
 
 struct Image;
-enum class OcrPass { Standard, AlignedLine, Display };
+enum class OcrPass { Standard, CompactLine, AlignedLine, Display };
 
 struct RecognizedWord {
     std::wstring text;

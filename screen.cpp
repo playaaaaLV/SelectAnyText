@@ -92,23 +92,15 @@ bool CaptureOverlay::Capture(POINT cursor) {
         oldShadeBitmap_ && oldShadeBitmap_ != HGDI_ERROR &&
         BitBlt(snapshot_, 0, 0, width, height, desktop, bounds_.left, bounds_.top, SRCCOPY | CAPTUREBLT);
     ReleaseDC(nullptr, desktop);
-    if (!captured || !GdiFlush()) {
+    if (!captured || !data || !GdiFlush()) {
         return false;
     }
 
-    PrepareSnapshot(static_cast<uint32_t*>(data));
+    snapshotPixels_ = static_cast<const uint32_t*>(data);
     const auto accent = GetSysColor(COLOR_HIGHLIGHT);
     SetPixelV(shade_, 0, 0, RGB(0, 0, 0));
     SetPixelV(shade_, 1, 0, accent);
     return true;
-}
-
-void CaptureOverlay::PrepareSnapshot(const uint32_t* pixels) {
-    const auto width = bounds_.right - bounds_.left;
-    const auto height = bounds_.bottom - bounds_.top;
-    const auto count = static_cast<size_t>(width) * height;
-    ocrImage_ = Image{width, height, std::vector<uint32_t>(pixels, pixels + count)};
-    // Retain the original DIB as well; dimming is animated only while painting.
 }
 
 bool CaptureOverlay::Open(HINSTANCE instance, HWND owner, UINT copyMessage, POINT cursor,
@@ -163,7 +155,7 @@ void CaptureOverlay::Close(bool restoreFocus) {
     previousForeground_ = nullptr;
     ClearSelection();
     layout_.reset();
-    ocrImage_ = {};
+    snapshotPixels_ = nullptr;
     DeleteSurface(shade_, shadeBitmap_, oldShadeBitmap_);
     DeleteSurface(canvas_, canvasBitmap_, oldCanvasBitmap_);
     DeleteSurface(snapshot_, bitmap_, oldBitmap_);
@@ -205,8 +197,8 @@ void CaptureOverlay::UpdateSelection() {
     for (const auto& highlight : selection_.highlights) {
         InvalidateRect(window_, &highlight, FALSE);
     }
-    selection_ = layout_->Select({-1, -1},
-        {bounds_.right - bounds_.left + 1, bounds_.bottom - bounds_.top + 1});
+    const auto region = Frame();
+    selection_ = layout_->Select({region.left, region.top}, {region.right, region.bottom});
     for (const auto& highlight : selection_.highlights) {
         InvalidateRect(window_, &highlight, FALSE);
     }
@@ -214,7 +206,9 @@ void CaptureOverlay::UpdateSelection() {
 }
 
 Image CaptureOverlay::SnapshotForOcr() {
-    return CropForOcr(ocrImage_, Frame());
+    if (!snapshotPixels_) return {};
+    const int width = bounds_.right - bounds_.left, height = bounds_.bottom - bounds_.top;
+    return CropForOcr({snapshotPixels_, size_t(width) * height}, width, height, Frame());
 }
 
 RECT CaptureOverlay::Frame() const {
@@ -239,7 +233,10 @@ void CaptureOverlay::ScanRegion() {
     StartScanning();
     InvalidateRect(window_, &scanningBounds_, FALSE);
     UpdateWindow(window_);
-    PostMessageW(owner_, scanRegionMessage_, reinterpret_cast<WPARAM>(window_), static_cast<LPARAM>(gesture_));
+    if (!PostMessageW(owner_, scanRegionMessage_, reinterpret_cast<WPARAM>(window_), static_cast<LPARAM>(gesture_))) {
+        StopScanning();
+        copyWhenReady_ = false;
+    }
 }
 
 void CaptureOverlay::SetText(TextLayout layout) {
@@ -305,9 +302,7 @@ LRESULT CaptureOverlay::HandleMessage(HWND window, UINT message, WPARAM wParam, 
             InvalidateRect(window, nullptr, FALSE);
             UpdateWindow(window);
         } else if (wParam == scanningTimer && scanningVisible_ && !layout_) {
-            scanningDots_ = scanningVisible_ ? scanningDots_ % 3 + 1 : 1;
-            scanningVisible_ = true;
-            SetTimer(window, scanningTimer, scanningFrameMs, nullptr);
+            scanningDots_ = scanningDots_ % 3 + 1;
             InvalidateRect(window, &scanningBounds_, FALSE);
             UpdateWindow(window);
         }
@@ -413,7 +408,8 @@ void CaptureOverlay::Draw(HDC target, const RECT& dirty) const {
 
         for (size_t i = 0; i < selection_.highlights.size(); ++i) {
             RECT clipped{};
-            if (!IntersectRect(&clipped, &dirty, &selection_.highlights[i])) continue;
+            if (!IntersectRect(&clipped, &dirty, &selection_.highlights[i]) ||
+                !IntersectRect(&clipped, &clipped, &frame)) continue;
             int saved = 0;
             if (!selection_.polygons.empty()) {
                 const auto& corners = selection_.polygons[i];

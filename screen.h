@@ -11,6 +11,10 @@ struct Image {
     int height = 0;
     std::vector<uint32_t> pixels;
     POINT origin{};
+
+    bool Valid() const {
+        return width > 0 && height > 0 && pixels.size() == size_t(width) * height;
+    }
 };
 
 class CaptureOverlay {
@@ -35,7 +39,6 @@ private:
     static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     bool Capture(POINT cursor);
-    void PrepareSnapshot(const uint32_t* pixels);
     void Paint(HWND window) const;
     void Draw(HDC dc, const RECT& dirty) const;
     void StartScanning();
@@ -62,7 +65,7 @@ private:
     HDC canvas_ = nullptr;
     HBITMAP canvasBitmap_ = nullptr;
     HGDIOBJ oldCanvasBitmap_ = nullptr;
-    Image ocrImage_;
+    const uint32_t* snapshotPixels_ = nullptr; // Owned by bitmap_, immutable after GdiFlush.
     HDC shade_ = nullptr;
     HBITMAP shadeBitmap_ = nullptr;
     HGDIOBJ oldShadeBitmap_ = nullptr;

@@ -475,7 +475,11 @@ void App::BeginRegionScan(HWND source, size_t gesture) {
         GetWindowLongPtrW(source, GWLP_HWNDPARENT) != reinterpret_cast<LONG_PTR>(window_)) return;
     try {
         auto image = overlay_.SnapshotForOcr();
-        if (image.pixels.empty()) return;
+        if (!image.Valid()) {
+            overlay_.Close(true);
+            Notify(L"Could not scan the selected region.");
+            return;
+        }
         ocrGesture_ = gesture;
         worker_->Submit(++captureId_, std::move(image));
     } catch (...) {

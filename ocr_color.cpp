@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 
 namespace {
 // HSV hue on a circular 0..255 scale. Gray/dark pixels have no eligible hue.
@@ -50,16 +51,24 @@ bool Overlaps(RECT a, RECT b) {
     return IntersectRect(&intersection, &a, &b) &&
         2 * (intersection.bottom - intersection.top) >= std::min(a.bottom - a.top, b.bottom - b.top);
 }
+
+bool ReliableToken(const RecognizedWord& word) {
+    const auto letters = OcrLetterCount(word.text);
+    return letters >= 2 ? word.confidence >= 50 : letters == 1 && word.confidence >= 85;
+}
 }
 
 std::vector<std::vector<unsigned char>> ColorTextMasks(const Image& image, std::stop_token cancel) {
     std::array<size_t, 32> histogram{};
-    std::vector<int16_t> hues(image.pixels.size());
-    for (size_t i = 0; i < hues.size(); ++i) {
+    // Reserve 255 for achromatic pixels. Hue 255 wraps to red at zero.
+    std::vector<unsigned char> hues;
+    for (size_t i = 0; i < image.pixels.size(); ++i) {
         if ((i & 16383) == 0 && cancel.stop_requested()) return {};
         const auto hue = TextHue(image.pixels[i]);
-        hues[i] = static_cast<int16_t>(hue);
-        if (hue >= 0) ++histogram[hue / 8];
+        if (hue < 0) continue;
+        if (hues.empty()) hues.assign(image.pixels.size(), 255);
+        hues[i] = static_cast<unsigned char>(hue == 255 ? 0 : hue);
+        ++histogram[hues[i] / 8];
     }
     std::vector<std::vector<unsigned char>> masks;
     // Two separated peaks keep the retry bounded; ordinary monochrome UI has none.
@@ -71,7 +80,7 @@ std::vector<std::vector<unsigned char>> ColorTextMasks(const Image& image, std::
         size_t ink = 0;
         for (size_t i = 0; i < hues.size(); ++i) {
             if ((i & 16383) == 0 && cancel.stop_requested()) return {};
-            if (hues[i] < 0) continue;
+            if (hues[i] == 255) continue;
             const auto difference = std::abs(hues[i] - center);
             if (std::min(difference, 256 - difference) < 10) { mask[i] = 0; ++ink; }
         }
@@ -84,7 +93,7 @@ std::vector<std::vector<unsigned char>> ColorTextMasks(const Image& image, std::
 
 std::vector<std::vector<RecognizedWord>> ReliableColorText(std::vector<std::vector<RecognizedWord>> lines) {
     for (auto& line : lines) {
-        std::erase_if(line, [](const auto& word) { return word.confidence < 50 || OcrLetterCount(word.text) < 2; });
+        std::erase_if(line, [](const auto& word) { return !ReliableToken(word); });
     }
     std::erase_if(lines, [](const auto& line) { return line.empty() || Confidence(line) < 60; });
     return lines;
@@ -105,23 +114,56 @@ std::vector<std::vector<RecognizedWord>> MergeColorText(
     std::vector<std::vector<RecognizedWord>> original,
     const std::vector<std::vector<RecognizedWord>>& colored) {
     for (const auto& line : colored) {
+        if (line.empty()) continue;
         const auto box = Bounds(line);
         const auto confidence = Confidence(line);
+        size_t newLetters = 0;
+        for (const auto& word : line) newLetters += OcrLetterCount(word.text);
         const bool keepOriginal = std::any_of(original.begin(), original.end(), [&](const auto& existing) {
-            const auto oldBox = Bounds(existing);
-            if (!Overlaps(oldBox, box)) return false;
-            size_t oldLetters = 0, newLetters = 0;
-            for (const auto& word : existing) oldLetters += OcrLetterCount(word.text);
-            for (const auto& word : line) newLetters += OcrLetterCount(word.text);
+            RECT oldBox{};
+            size_t oldLetters = 0, weight = 0;
+            double weighted = 0;
+            for (const auto& word : existing) {
+                if (!Overlaps(word.bounds, box)) continue;
+                UnionRect(&oldBox, &oldBox, &word.bounds);
+                const auto letters = OcrLetterCount(word.text);
+                oldLetters += letters;
+                weight += std::max<size_t>(1, letters);
+                weighted += word.confidence * std::max<size_t>(1, letters);
+            }
+            // A speck read as a high-confidence symbol cannot veto a whole word.
+            if (!weight || (oldLetters == 0 && newLetters >= 3)) return false;
             // A confident suffix alone must not block a substantially more complete word/line.
             const bool moreComplete = confidence >= 75 && newLetters * 2 > oldLetters * 3 &&
                 (box.right - box.left) * 3 > (oldBox.right - oldBox.left) * 4;
-            return !moreComplete && Confidence(existing) + 10 >= confidence;
+            return !moreComplete && weighted / weight + 10 >= confidence;
         });
         if (keepOriginal) continue;
-        for (auto& existing : original) {
-            // Remove the entire unreliable line, including photo details read as letters.
-            if (Overlaps(Bounds(existing), box)) existing.clear();
+        // Keep the text on both sides as separate fragments. FromFragments
+        // will place the recovered token between them in reading order.
+        const auto count = original.size();
+        for (size_t i = 0; i < count; ++i) {
+            auto& existing = original[i];
+            if (!Overlaps(Bounds(existing), box)) continue;
+            const bool replaced = std::any_of(existing.begin(), existing.end(),
+                [&](const auto& word) { return Overlaps(word.bounds, box); });
+            std::erase_if(existing, [&](const auto& word) {
+                if (Overlaps(word.bounds, box)) return true;
+                if (!replaced) return false;
+                // Single glyphs on a different baseline are often background
+                // detail grouped into the failed reading by page segmentation.
+                const bool aligned = std::abs(word.bounds.bottom - box.bottom) <=
+                                     std::max(2L, (box.bottom - box.top) / 5);
+                return !ReliableToken(word) || (OcrLetterCount(word.text) == 1 && !aligned);
+            });
+            const auto split = std::stable_partition(existing.begin(), existing.end(),
+                [&](const auto& word) { return word.bounds.left < box.left; });
+            if (split != existing.begin() && split != existing.end()) {
+                std::vector<RecognizedWord> tail(std::make_move_iterator(split),
+                                                 std::make_move_iterator(existing.end()));
+                existing.erase(split, existing.end());
+                original.push_back(std::move(tail));
+            }
         }
         original.push_back(line);
     }

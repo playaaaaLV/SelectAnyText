@@ -4,6 +4,7 @@
 #include "screen.h"
 #include "ocr_color.h"
 
+#include <algorithm>
 #include <iostream>
 #include <stdexcept>
 
@@ -74,11 +75,23 @@ int main() {
             "One tall word must not inflate its row's highlight");
         const auto touching = TextLayout::FromFragments({Word(L"Upper",0,0), Word(L"Lower",0,20)});
         const auto touchingSelection = touching.Select({-1,-1}, {200,60});
+        Check(touching.Select({0,0}, {200,20}).text == L"Upper" &&
+            touching.Select({200,20}, {0,0}).text == L"Upper",
+            "The excluded bottom edge must not copy the next row");
+        Check(touching.Select({0,20}, {200,20}).text == L"Lower",
+            "A horizontal drag at a row boundary must select only the lower row");
         Check(touchingSelection.highlights.size() == 2 &&
             touchingSelection.highlights[0].bottom < touchingSelection.highlights[1].top,
             "Adjacent bands must not overlap or darken each other");
         const Image gray{20,20,std::vector<uint32_t>(400,0xeeeeee)};
         Check(ColorTextMasks(gray, {}).empty(), "Monochrome screens must not trigger extra OCR passes");
+        auto twoColors = gray;
+        std::fill_n(twoColors.pixels.begin(), 80, 0xff0000);
+        std::fill_n(twoColors.pixels.begin()+200, 70, 0x00ff00);
+        const auto masks = ColorTextMasks(twoColors, {});
+        Check(masks.size() == 2 && masks[0][0] == 0 && masks[0][200] == 255 &&
+              masks[1][200] == 0 && masks[1][0] == 255 && masks[1][399] == 255,
+              "Separate hues mixed together or included the gray background");
         const std::vector<std::vector<RecognizedWord>> colored{{{L"Colored title",{0,0,150,20},90}}};
         auto merged = MergeColorText({{{L"garbage",{0,0,50,20},20}},{{L"Footer",{0,100,70,120},95}}}, colored);
         Check(merged.size()==2 && merged[0][0].text==L"Footer" && merged[1][0].text==L"Colored title",
@@ -87,6 +100,23 @@ int main() {
         Check(merged.size()==1 && merged[0][0].text==L"Reliable original", "Color retry must not overwrite confident original text");
         merged = MergeColorText({{{L"title",{90,0,150,20},95}}}, colored);
         Check(merged.size()==1 && merged[0][0].text==L"Colored title", "Confident fragments must not block complete colored text");
+        merged = MergeColorText({{{L"broken",{0,0,85,20},25}},{{L"=",{132,10,140,15},98}}}, colored);
+        Check(merged.size() == 1 && merged[0][0].text == L"Colored title",
+            "A misread symbol blocked recovery of a complete word");
+        const std::vector<std::vector<RecognizedWord>> center{{{L"SKU_42",{70,0,145,20},94}}};
+        for (const bool gap : {true,false}) {
+            std::vector<RecognizedWord> row{{L"Left",{0,0,40,20},96}};
+            if (!gap) row.push_back({L"bad",{74,0,138,20},12});
+            row.push_back({L"Right",{170,0,220,20},94});
+            const auto repairedRow = MergeColorText({row}, center);
+            Check(repairedRow.size() == 3 && repairedRow[0][0].text == L"Left" &&
+                repairedRow[1][0].text == L"Right" && repairedRow[2][0].text == L"SKU_42",
+                "Color recovery must keep independent words on both sides of the repaired area");
+        }
+        const auto shortTokens = ReliableColorText({{{L"Channel",{0,0,70,20},92},
+            {L"A",{80,0,90,20},94}, {L"7",{100,0,110,20},95}}});
+        Check(shortTokens.size() == 1 && shortTokens[0].size() == 3 && ColorTextScore(shortTokens) > 0,
+            "A confident one-character token disappeared from a colored line");
         for (const auto& span : selected.spans) {
             Check(span.length && span.offset + span.length <= selected.text.size(), "Invalid source-text span");
         }

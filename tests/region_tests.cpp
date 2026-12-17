@@ -197,6 +197,14 @@ int main() {
             return color;
         };
         const auto bandBefore = sample(206,157), cornerBefore = sample(237,132);
+        const auto leftOutside = sample(99,160), rightOutside = sample(360,160);
+        capture.SetText(TextLayout::FromFragments({Word(L"Z",90,130), Word(L"AB",100,150),
+            Word(L"CD",340,150), Word(L"Next",110,220)}));
+        Pump();
+        Check(capture.SelectedText(window, gesture) == L"AB CD",
+              "Off-crop words must not be copied");
+        Check(sample(99,160) == leftOutside && sample(360,160) == rightOutside,
+              "Selection padding must not tint pixels outside the frame");
         capture.SetText(TextLayout::FromFragments({Word(L"Diagonal",0,0)}, {180,125,.8,.6}));
         Pump();
         // Both samples are inside the axis-aligned bounds, only the first is on the letters.
@@ -212,6 +220,7 @@ int main() {
         capture.SetText(TextLayout::FromFragments({Word(L"Replacement",110,110)}));
         CtrlC(window);
         Check(copied == L"Replacement" && !capture.IsOpen(), "Ctrl+C must copy the latest result and close");
+        Check(capture.SnapshotForOcr().pixels.empty(), "Closed overlay retained snapshot pixels");
 
         copied.clear();
         window = open();

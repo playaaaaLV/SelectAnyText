@@ -7,6 +7,7 @@ add_executable(SelectAnyText WIN32
     capture_region.cpp
     text_layout.cpp
     transfer.cpp
+    recognition.cpp
     multilingual_ocr.cpp
     ocr_color.cpp
     settings.cpp
@@ -42,7 +43,7 @@ if(SELECTANYTEXT_BUILD_TESTS)
     set_property(TARGET SelectAnyTextTests PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
     add_test(NAME core COMMAND SelectAnyTextTests)
 
-    add_executable(SelectAnyTextOcrTests tests/ocr_tests.cpp transfer.cpp multilingual_ocr.cpp ocr_color.cpp text_layout.cpp)
+    add_executable(SelectAnyTextOcrTests tests/ocr_tests.cpp transfer.cpp recognition.cpp multilingual_ocr.cpp ocr_color.cpp text_layout.cpp capture_region.cpp)
     target_include_directories(SelectAnyTextOcrTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     target_compile_features(SelectAnyTextOcrTests PRIVATE cxx_std_20)
     target_compile_definitions(SelectAnyTextOcrTests PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)

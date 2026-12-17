@@ -69,6 +69,7 @@ TextLayout TextLayout::FromFragments(std::vector<TextFragment> fragments, Readin
     for (size_t i = 0; i < fragments.size(); ++i) {
         const auto original = originalBounds[i];
         const auto reading = ReadingBounds(fragments[i].line);
+        if (reading.top == original.top && reading.bottom == original.bottom) continue;
         // Mixed font sizes are legitimate. Correct an outlier only when it
         // reaches into another row that the normal words do not touch.
         for (size_t j = 0; j < originalBounds.size(); ++j) {
@@ -152,7 +153,7 @@ RegionSelection TextLayout::Select(POINT anchor, POINT cursor) const {
     const bool oblique = c != 0 && s != 0;
 
     for (const auto& line : lines) {
-        if (line.bounds.bottom <= v - rh || line.bounds.top > v + rh ||
+        if (line.bounds.bottom <= v - rh || (rh ? line.bounds.top >= v + rh : line.bounds.top > v) ||
             line.bounds.right <= u - rw || line.bounds.left >= u + rw) {
             continue;
         }
@@ -170,7 +171,7 @@ RegionSelection TextLayout::Select(POINT anchor, POINT cursor) const {
                 const auto left = std::min(stops[index].x, stops[index + 1].x);
                 const auto right = std::max(stops[index].x, stops[index + 1].x);
                 if (right <= u - rw || left >= u + rw ||
-                    word.bounds.bottom <= v - rh || word.bounds.top > v + rh) return false;
+                    word.bounds.bottom <= v - rh || (rh ? word.bounds.top >= v + rh : word.bounds.top > v)) return false;
                 if (!oblique) return true;
                 const double du = (left + right) / 2 - u;
                 const double dv = (word.bounds.top + word.bounds.bottom) * .5 - v;

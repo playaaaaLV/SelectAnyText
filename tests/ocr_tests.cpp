@@ -1,7 +1,9 @@
 #include "multilingual_ocr.h"
 #include "inline_graphics.h"
+#include "capture_region.h"
 #include "transfer.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -142,6 +144,56 @@ OcrResult Wait(OcrWorker& worker) {
     throw std::runtime_error("OCR worker timed out");
 }
 
+Image Label(const std::wstring& text, int size, bool dark, int margin) {
+    const auto source = Render({text}, dark, false, 1, size, 480);
+    RECT ink{source.width, source.height, 0, 0};
+    for (int y = 0; y < source.height; ++y) for (int x = 0; x < source.width; ++x) {
+        if (std::abs(int(source.pixels[0] & 255) - int(source.pixels[y*source.width+x] & 255)) <= 55)
+            continue;
+        ink = {std::min<LONG>(x, ink.left), std::min<LONG>(y, ink.top),
+               std::max<LONG>(x+1, ink.right), std::max<LONG>(y+1, ink.bottom)};
+    }
+    InflateRect(&ink, margin, margin);
+    return CropForOcr(source, ink);
+}
+
+void CheckLabels(OcrWorker& worker) {
+    for (const auto* expected : {L"API", L"7", L"42", L"ZX-81", L"SKU_42", L"SKU 42", L"USB-C",
+                                 L"192.168.0.1", L"v1.3.2", L"C++17", L"ШИМ", L"Блок 12", L"Rīga"}) {
+        for (int size : {14,26}) {
+            auto image = Label(expected, size, size == 14, 1);
+            const POINT origin{523, 207};
+            image.origin = origin;
+            const POINT end{origin.x + image.width, origin.y + image.height};
+            worker.Submit(15, std::move(image));
+            const auto result = Wait(worker);
+            const auto selection = result.layout.Select(end, origin);
+            CheckContains(selection.text, expected, "A tightly selected short label changed");
+            Check(selection.text == expected && selection.highlights.size() == 1 &&
+                  result.layout.frame.cosine == 1, "Short label gained extra text or wrong orientation");
+            const auto b = selection.highlights.front();
+            Check(b.left <= origin.x + 2 && b.top <= origin.y + 2 &&
+                  b.right >= end.x - 2 && b.bottom >= end.y - 2 &&
+                  b.left >= origin.x - 2 && b.top >= origin.y - 2 &&
+                  b.right <= end.x + 2 && b.bottom <= end.y + 3,
+                  "Scaled label did not map back to the original ink");
+        }
+    }
+    for (const bool dark : {false,true}) {
+        auto faint = Label(L"API", 26, dark, 2);
+        for (auto& pixel : faint.pixels) {
+            const auto gray = 110u + (pixel & 255) / 6;
+            pixel = gray * 0x010101;
+        }
+        worker.Submit(19, std::move(faint));
+        const auto result = Wait(worker);
+        Check(!result.error && result.layout.text == L"API", "Low-contrast label changed");
+    }
+    worker.Submit(16, Image{100, 40, std::vector<uint32_t>(4000, 0xff282828)});
+    const auto blank = Wait(worker);
+    Check(!blank.error && blank.layout.text.empty(), "Blank selection created text");
+}
+
 void CheckOblique(OcrWorker& worker, const Image& label, double degrees) {
     Image crop{340, 340, {}, {431, 122}};
     crop.pixels.assign(size_t(crop.width) * crop.height, label.pixels[0]);
@@ -190,6 +242,14 @@ int main() {
             return 77;
         }
         CheckLanguages(Text(engine.Recognize(Sample(false))));
+        Check(engine.Recognize(Image{640,480,{1}}).empty(), "Truncated raster reached OCR");
+        const auto twoLines = Render({L"Menu", L"Open"}, false, false, 1, 16, 120);
+        Check(engine.Recognize(twoLines, {}, OcrPass::CompactLine).empty(),
+              "The short-label pass flattened multiple rows");
+        Image tile{48, 48, std::vector<uint32_t>(48*48, 0xeeeeee)};
+        for (int y = 8; y < 40; ++y) std::fill_n(tile.pixels.begin() + y*48+8, 32, 0x222222);
+        Check(engine.Recognize(tile, {}, OcrPass::CompactLine).empty(),
+              "A solid square was mistaken for a short label");
         CheckLanguages(Text(engine.Recognize(Sample(true))));
         CheckLanguages(Text(engine.Recognize(Sample(true, true, 3))));
         for (const auto color : {0xffd200u, 0x00dcffu, 0xe628c8u}) {
@@ -215,6 +275,20 @@ int main() {
             OcrWorker worker(owner, WM_APP + 1);
             worker.Submit(1, Sample(false));
             Check(Wait(worker).error == nullptr, "Worker warmup failed");
+            CheckLabels(worker);
+            // Leave a completed result unread, then replace it. The old
+            // notification must not expose the stale result after Submit.
+            MSG message{};
+            while (PeekMessageW(&message, owner, WM_APP+1, WM_APP+1, PM_REMOVE)) {}
+            worker.Submit(17, Sample(false));
+            const auto deadline = GetTickCount64() + 10000;
+            while (!PeekMessageW(&message, owner, WM_APP+1, WM_APP+1, PM_REMOVE)) {
+                Check(GetTickCount64() < deadline, "Missing worker completion notification");
+                Sleep(1);
+            }
+            worker.Submit(18, Sample(true));
+            const auto newest = Wait(worker);
+            Check(newest.captureId == 18 && !newest.error, "Previously completed job survived Submit");
             auto list = Render({L"Check directory", L"Background task", L"File uploaded"},
                                false, false, 10, 16, 300);
             worker.Submit(11, std::move(list));
@@ -275,7 +349,8 @@ int main() {
             // Destruction must cancel active OCR before joining its worker thread.
         }
         DestroyWindow(owner);
-        std::cout << "OCR checks passed: light/dark/mixed and colored text, small 4K screen text, cancellation, recovery, superseded jobs, shutdown\n";
+        std::cout << "OCR checks passed for labels, colors, rotation, 4K, cancellation and shutdown\n";
+        return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

@@ -3,6 +3,7 @@
 #include "screen.h"
 #include "ocr_color.h"
 #include "caption_ocr.h"
+#include "compact_line.h"
 
 #include <shlobj.h>
 
@@ -10,6 +11,7 @@
 #include <array>
 #include <bit>
 #include <charconv>
+#include <climits>
 #include <filesystem>
 #include <stdexcept>
 #include <string_view>
@@ -85,6 +87,12 @@ std::wstring Utf8Text(std::string_view text) {
     }
     std::wstring result(characters, L'\0');
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), size, result.data(), characters);
+    // The Greek model can emit a micro sign for a medial Greek mu.
+    // Keep unit symbols such as µA and µm intact.
+    const auto greek = [](wchar_t c) { return c >= 0x0370 && c <= 0x03ff && IsCharAlphaW(c); };
+    for (size_t i = 1; i + 1 < result.size(); ++i) {
+        if (result[i] == L'\u00b5' && greek(result[i-1]) && greek(result[i+1])) result[i] = L'\u03bc';
+    }
     return result;
 }
 
@@ -122,7 +130,8 @@ std::vector<std::vector<RecognizedWord>> ParseWords(std::string_view data) {
             row.remove_suffix(1);
         }
         auto text = Utf8Text(row);
-        if (!valid || box[2] <= 0 || box[3] <= 0 ||
+        if (!valid || box[0] < 0 || box[1] < 0 || box[2] <= 0 || box[3] <= 0 ||
+            box[2] > LONG_MAX - box[0] || box[3] > LONG_MAX - box[1] ||
             text.find_first_not_of(L" \t\r\n\u00a0") == std::wstring::npos) {
             continue;
         }
@@ -132,7 +141,10 @@ std::vector<std::vector<RecognizedWord>> ParseWords(std::string_view data) {
             previousLine = line;
         }
         float confidence = 0;
-        std::from_chars(fields[10].data(), fields[10].data() + fields[10].size(), confidence);
+        const auto value = fields[10];
+        const auto parsed = std::from_chars(value.data(), value.data() + value.size(), confidence);
+        if (parsed.ec != std::errc{} || parsed.ptr != value.data() + value.size() ||
+            !(confidence >= 0 && confidence <= 100)) confidence = 0;
         lines.back().push_back({std::move(text),
             {box[0], box[1], box[0] + box[2], box[1] + box[3]}, confidence});
     }
@@ -298,7 +310,7 @@ MultilingualOcr::operator bool() const {
 }
 
 std::vector<std::vector<RecognizedWord>> MultilingualOcr::Recognize(const Image& image, std::stop_token cancel, OcrPass pass) const {
-    if (cancel.stop_requested()) {
+    if (!impl_ || !image.Valid() || cancel.stop_requested()) {
         return {};
     }
     std::vector<unsigned char> grayscale(image.pixels.size());
@@ -318,7 +330,7 @@ std::vector<std::vector<RecognizedWord>> MultilingualOcr::Recognize(const Image&
         dark += grayscale[index] < 128;
         ++samples;
     }
-    if (pass != OcrPass::Display && dark > samples * 3 / 4) {
+    if (pass != OcrPass::Display && pass != OcrPass::CompactLine && dark > samples * 3 / 4) {
         std::transform(grayscale.begin(), grayscale.end(), grayscale.begin(),
             [](unsigned char pixel) { return static_cast<unsigned char>(255 - pixel); });
     }
@@ -332,6 +344,7 @@ std::vector<std::vector<RecognizedWord>> MultilingualOcr::Recognize(const Image&
         return static_cast<std::stop_token *>(context)->stop_requested();
     });
     const auto scan = [&](const std::vector<unsigned char> &pixels, int w, int h, int mode) {
+        if (cancel.stop_requested()) return std::vector<std::vector<RecognizedWord>>{};
         api.segmentation(api.engine, mode);
         api.setImage(api.engine, pixels.data(), w, h, 1, w);
         const auto status = api.recognize(api.engine, monitor.get());
@@ -349,6 +362,9 @@ std::vector<std::vector<RecognizedWord>> MultilingualOcr::Recognize(const Image&
         }
         return ParseWords(text.get());
     };
+    if (pass == OcrPass::CompactLine) {
+        return compact_line::Read(grayscale, image.width, image.height, scan, cancel);
+    }
     if (pass == OcrPass::AlignedLine) {
         auto rows = scan(grayscale, image.width, image.height, 6);
         if (!cancel.stop_requested() && ColorTextScore(ReliableColorText(rows)) <= 0) {
@@ -512,20 +528,14 @@ std::vector<std::vector<RecognizedWord>> MultilingualOcr::Recognize(const Image&
     }
     auto result = scan(grayscale, image.width, image.height, 3);
     if (cancel.stop_requested()) return {};
-    std::vector<std::vector<RecognizedWord>> best;
-    double bestScore = 0;
     auto masks = ColorTextMasks(image, cancel);
     for (const auto &mask : masks) {
         if (cancel.stop_requested()) return {};
         auto candidate = ReliableColorText(scan(mask, image.width, image.height, 3));
-        const auto score = ColorTextScore(candidate);
-        if (score > bestScore) {
-            bestScore = score;
-            best = std::move(candidate);
-        }
+        if (ColorTextScore(candidate) > 0)
+            result = MergeColorText(std::move(result), candidate);
     }
     if (cancel.stop_requested()) return {};
-    result = MergeColorText(std::move(result), best);
     // Bound the retry on ambiguous selections. Normal UI keeps its fast path.
     if (image.width < 12 || image.height < 8 || image.pixels.size() > 1000000 ||
         ColorTextScore(ReliableColorText(result)) > 0)

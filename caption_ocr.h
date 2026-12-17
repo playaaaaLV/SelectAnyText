@@ -341,6 +341,7 @@ inline Raster Render(const Image &image, const Line &line, double shear, std::st
             boundary[start] = 3;
             int bottom = start / r.w, left = start % r.w, right = left;
             for (size_t i = 0; i < component.size(); ++i) {
+                if ((i % 8192) == 0 && cancel.stop_requested()) return {};
                 int p = component[i], x = p % r.w, y = p / r.w;
                 left = std::min(left, x);
                 right = std::max(right, x);
