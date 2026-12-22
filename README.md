@@ -9,6 +9,8 @@
 - **Works offline.** OCR runs on your PC.
 - **Ready in the tray.** Starts when you sign in. Click the tray icon to change the shortcut.
 
+![Settings window: choose the shortcut](docs/screenshots/settings.png)
+
 The x64 installer puts SelectAnyText in `%LOCALAPPDATA%\Programs\SelectAnyText` and needs no administrator rights. If a copy is already running, choose **Exit** from its tray menu before installing.
 
 Requires Windows 10 version 1809 or newer, or Windows 11. Screen capture and OCR
