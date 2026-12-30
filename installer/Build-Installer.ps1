@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$VcpkgTripletDir,
     [Parameter(Mandatory)][string]$CrtDir,
     [Parameter(Mandatory)][string]$Iscc,
-    [string]$Version = '1.4',
+    [string]$Version = '1.5',
     [string]$OutputDir = (Join-Path $PSScriptRoot '..\dist')
 )
 
@@ -30,7 +30,7 @@ $models = Join-Path $ReleaseDir 'tessdata'
 $stagedModels = Join-Path $stage 'tessdata'
 New-Item -ItemType Directory -Path $stagedModels | Out-Null
 Copy-Item -LiteralPath (Join-Path $models 'LICENSE') -Destination $stagedModels
-$modelManifest = @(Get-Content -LiteralPath (Join-Path $models 'MODELS.json') -Raw | ConvertFrom-Json)
+$modelManifest = @((Get-Content -LiteralPath (Join-Path $models 'MODELS.json') -Raw | ConvertFrom-Json))
 Copy-Item -LiteralPath (Join-Path $models 'MODELS.json') -Destination $stagedModels
 
 $languages = @(Import-Csv -LiteralPath (Join-Path $PSScriptRoot 'OcrLanguages.csv'))
